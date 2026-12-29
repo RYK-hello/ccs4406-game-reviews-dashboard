@@ -112,6 +112,7 @@ st.caption(
 # ============ Sidebar Filters ============
 st.sidebar.header("Filters")
 
+reviewer_types = sorted(df["reviewer_type"].dropna().unique().tolist())
 all_genres = df["primary_genre"].value_counts().head(15).index.tolist()
 valid_years = df["review_year_num"].dropna()
 min_y = int(valid_years.min()) if not valid_years.empty else 2001
@@ -119,11 +120,20 @@ max_y = int(valid_years.max()) if not valid_years.empty else 2023
 default_start_y = max(min_y, 2005)
 
 if st.sidebar.button("Reset Filters", use_container_width=True):
+    st.session_state["sel_types"] = reviewer_types
     st.session_state["sel_genres"] = all_genres[:10]
     st.session_state["sel_games"] = []
     st.session_state["sel_years"] = (default_start_y, max_y)
     st.session_state["min_reviews"] = 20
     st.rerun()
+
+sel_types = st.sidebar.multiselect(
+    "Reviewer Type",
+    options=reviewer_types,
+    default=st.session_state.get("sel_types", reviewer_types),
+    key="sel_types",
+    help="Defaults to both Critic and User reviews for full sample coverage. Select 'User' to view player-only reviews.",
+)
 
 sel_genres = st.sidebar.multiselect(
     "Primary Genre (Top 15)",
@@ -156,7 +166,7 @@ sel_years = st.sidebar.slider(
 )
 
 min_reviews = st.sidebar.slider(
-    "Min Player Reviews per Game (Benchmarking & Matrix)",
+    "Min Reviews per Game (Benchmarking & Matrix)",
     min_value=1,
     max_value=200,
     value=st.session_state.get("min_reviews", 20),
@@ -175,6 +185,8 @@ st.sidebar.markdown(
 
 # ============ Apply Global Filters ============
 filtered = df.copy()
+if sel_types:
+    filtered = filtered[filtered["reviewer_type"].isin(sel_types)]
 if sel_genres:
     filtered = filtered[filtered["primary_genre"].isin(sel_genres)]
 if sel_games:
@@ -184,8 +196,19 @@ filtered = filtered[
     | filtered["review_year_num"].isna()
 ]
 
-user_df = filtered[filtered["reviewer_type"] == "User"].copy()
-critic_df = filtered[filtered["reviewer_type"] == "Critic"].copy()
+# Full reviewer-type breakdown within genre/game/year scope (for fair Critic-Player gap calculation)
+scope_all_types = df.copy()
+if sel_genres:
+    scope_all_types = scope_all_types[scope_all_types["primary_genre"].isin(sel_genres)]
+if sel_games:
+    scope_all_types = scope_all_types[scope_all_types["game_title"].isin(sel_games)]
+scope_all_types = scope_all_types[
+    scope_all_types["review_year_num"].between(sel_years[0], sel_years[1])
+    | scope_all_types["review_year_num"].isna()
+]
+
+user_df = scope_all_types[scope_all_types["reviewer_type"] == "User"].copy()
+critic_df = scope_all_types[scope_all_types["reviewer_type"] == "Critic"].copy()
 
 # ============ Navigation Tabs ============
 tab1, tab2, tab3, tab4 = st.tabs([
@@ -201,15 +224,19 @@ tab1, tab2, tab3, tab4 = st.tabs([
 with tab1:
     st.subheader("Genre Opportunities — What Should We Develop?")
     st.caption(
-        "Compare genres by player attention (average reviews per game), player satisfaction, "
-        "and critic-player rating gaps. Data reflects historical reviews (not live sales)."
+        "Compare genres by review attention (average reviews per game), positive sentiment rate, "
+        "and critic-player rating gaps. Data reflects historical reviews (2001–2023, not live sales)."
     )
 
     total_games = filtered["game_title"].nunique() if "game_title" in filtered.columns else 0
-    player_reviews_cnt = len(user_df)
+    total_reviews_cnt = len(filtered)
+    user_reviews_cnt = int((filtered["reviewer_type"] == "User").sum())
+    critic_reviews_cnt = int((filtered["reviewer_type"] == "Critic").sum())
+
+    avg_rating = filtered["rating_norm_10"].mean()
     avg_player_rating = user_df["rating_norm_10"].mean()
     avg_critic_rating = critic_df["rating_norm_10"].mean()
-    player_pos_rate = user_df["sentiment"].mean() * 100 if len(user_df) > 0 else float("nan")
+    pos_rate = filtered["sentiment"].mean() * 100 if total_reviews_cnt > 0 else float("nan")
     critic_player_gap = (
         avg_critic_rating - avg_player_rating
         if pd.notna(avg_critic_rating) and pd.notna(avg_player_rating)
@@ -218,9 +245,14 @@ with tab1:
 
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Total Games", f"{total_games:,}")
-    k2.metric("Player Reviews", f"{player_reviews_cnt:,}")
-    k3.metric("Avg Player Rating", f"{avg_player_rating:.2f}" if pd.notna(avg_player_rating) else "N/A")
-    k4.metric("Positive Review Rate", f"{player_pos_rate:.1f}%" if pd.notna(player_pos_rate) else "N/A")
+    k2.metric(
+        "Total Reviews",
+        f"{total_reviews_cnt:,}",
+        f"User: {user_reviews_cnt:,} | Critic: {critic_reviews_cnt:,}",
+        delta_color="off",
+    )
+    k3.metric("Avg Rating (0–10)", f"{avg_rating:.2f}" if pd.notna(avg_rating) else "N/A")
+    k4.metric("Positive Review Rate", f"{pos_rate:.1f}%" if pd.notna(pos_rate) else "N/A")
     k5.metric(
         "Critic–Player Gap",
         f"{critic_player_gap:+.2f}" if pd.notna(critic_player_gap) else "N/A",
@@ -229,35 +261,43 @@ with tab1:
 
     st.divider()
 
-    # Build Genre Opportunity Matrix using Player Reviews
-    if not user_df.empty:
-        g_user = (
-            user_df.groupby("primary_genre")
+    # Build Genre Opportunity Matrix using currently selected reviews (filtered)
+    if not filtered.empty:
+        g_all = (
+            filtered.groupby("primary_genre")
             .agg(
                 games=("game_title", "nunique"),
-                player_reviews=("sentiment", "count"),
-                avg_player_rating=("rating_norm_10", "mean"),
+                reviews=("sentiment", "count"),
+                avg_rating=("rating_norm_10", "mean"),
                 positive_rate=("sentiment", "mean"),
             )
             .reset_index()
         )
-        g_user["reviews_per_game"] = g_user["player_reviews"] / g_user["games"].clip(lower=1)
-        g_user["positive_rate"] = g_user["positive_rate"] * 100
+        g_all["reviews_per_game"] = g_all["reviews"] / g_all["games"].clip(lower=1)
+        g_all["positive_rate"] = g_all["positive_rate"] * 100
 
-        g_critic = (
+        g_user_mean = (
+            user_df.groupby("primary_genre")
+            .agg(avg_player_rating=("rating_norm_10", "mean"))
+            .reset_index()
+        )
+        g_critic_mean = (
             critic_df.groupby("primary_genre")
             .agg(avg_critic_rating=("rating_norm_10", "mean"))
             .reset_index()
         )
-        genre_matrix = g_user.merge(g_critic, on="primary_genre", how="left")
+        genre_matrix = (
+            g_all.merge(g_user_mean, on="primary_genre", how="left")
+            .merge(g_critic_mean, on="primary_genre", how="left")
+        )
         genre_matrix["rating_gap"] = (
             genre_matrix["avg_critic_rating"] - genre_matrix["avg_player_rating"]
         )
-        genre_matrix_plot = genre_matrix[genre_matrix["player_reviews"] >= max(10, min_reviews)].copy()
+        genre_matrix_plot = genre_matrix[genre_matrix["reviews"] >= max(10, min_reviews)].copy()
 
-        st.subheader("Genre Opportunity Matrix (Reviews per Game vs. Player Positive Rate)")
+        st.subheader("Genre Opportunity Matrix (Reviews per Game vs. Positive Rate)")
         st.caption(
-            "Using average player reviews per game avoids bias toward broad umbrella genres with many titles. "
+            "Using average reviews per game avoids bias toward broad umbrella genres with many titles. "
             "Bubble size represents the number of unique games."
         )
 
@@ -280,11 +320,11 @@ with tab1:
             base = alt.Chart(genre_matrix_plot).encode(
                 x=alt.X(
                     "reviews_per_game:Q",
-                    title="Average Player Reviews per Game (Attention)",
+                    title="Average Reviews per Game (Attention)",
                 ),
                 y=alt.Y(
                     "positive_rate:Q",
-                    title="Positive Player Review Rate (%)",
+                    title="Positive Review Rate (%)",
                     scale=alt.Scale(zero=False),
                 ),
             )
@@ -311,10 +351,10 @@ with tab1:
                 tooltip=[
                     alt.Tooltip("primary_genre:N", title="Genre"),
                     alt.Tooltip("games:Q", title="Unique Games", format=","),
-                    alt.Tooltip("player_reviews:Q", title="Player Reviews", format=","),
+                    alt.Tooltip("reviews:Q", title="Total Reviews", format=","),
                     alt.Tooltip("reviews_per_game:Q", title="Avg Reviews/Game", format=".1f"),
                     alt.Tooltip("positive_rate:Q", title="Positive Rate (%)", format=".1f"),
-                    alt.Tooltip("avg_player_rating:Q", title="Avg Player Rating", format=".2f"),
+                    alt.Tooltip("avg_rating:Q", title="Avg Rating", format=".2f"),
                     alt.Tooltip("rating_gap:Q", title="Critic–Player Gap", format="+.2f"),
                 ],
             )
@@ -337,7 +377,7 @@ with tab1:
         else:
             st.info("Select at least 2 genres (or lower Min Reviews) to display the quadrant matrix.")
 
-        # Row: Genre Comparison & Rating Gap
+        # Row: Genre Comparison & Volume
         col_g1, col_g2 = st.columns(2)
         with col_g1:
             st.subheader("Average Rating by Genre (User vs. Critic)")
@@ -357,12 +397,12 @@ with tab1:
                 st.info("No data available.")
 
         with col_g2:
-            st.subheader("Genres by Player Review Volume")
-            genre_counts = user_df["primary_genre"].value_counts().head(10)
+            st.subheader("Genres by Review Volume")
+            genre_counts = filtered["primary_genre"].value_counts().head(10)
             if not genre_counts.empty:
                 st.bar_chart(genre_counts)
             else:
-                st.info("No player review data available.")
+                st.info("No review data available.")
 
         # Row: Annual Trend & Rating Distribution
         col_t1, col_t2 = st.columns(2)
@@ -385,9 +425,9 @@ with tab1:
                 st.info("No valid year data available.")
 
         with col_t2:
-            st.subheader("Player Rating Distribution (0–10 Scale)")
+            st.subheader("Normalized Rating Distribution (0–10 Scale)")
             rating_bins = (
-                user_df["rating_norm_10"]
+                filtered["rating_norm_10"]
                 .dropna()
                 .round()
                 .astype(int)
@@ -411,9 +451,9 @@ with tab1:
             with c_i1:
                 st.success(
                     f"**Genre to Explore — {best_row['primary_genre']}**\n\n"
-                    f"Achieved **{best_row['positive_rate']:.1f}%** positive player review rate "
+                    f"Achieved **{best_row['positive_rate']:.1f}%** positive review rate "
                     f"(**{best_diff:+.1f} pp** vs. selected benchmark of {bench_pos:.1f}%) across "
-                    f"**{int(best_row['games']):,}** games and **{int(best_row['player_reviews']):,}** player reviews. "
+                    f"**{int(best_row['games']):,}** games and **{int(best_row['reviews']):,}** reviews. "
                     f"Producers should inspect top titles in this genre in the *Competitors* tab before greenlighting."
                 )
 
@@ -425,18 +465,18 @@ with tab1:
                             f"**Expectation Risk — {gap_row['primary_genre']}**\n\n"
                             f"Critics rate this genre **{gap_row['rating_gap']:+.2f}** points higher than players "
                             f"({gap_row['avg_critic_rating']:.2f} vs. {gap_row['avg_player_rating']:.2f}). "
-                            f"Avoid over-relying on press hype; check recurring player complaints in the *Player Feedback* tab."
+                            f"Avoid over-relying on press hype; check recurring complaints in the *Player Feedback* tab."
                         )
                     else:
                         st.info(
                             f"**Aligned Reception — {gap_row['primary_genre']}**\n\n"
                             f"Critic and player ratings are relatively close (gap: **{gap_row['rating_gap']:+.2f}**). "
-                            f"Use player reviews directly to identify differentiation opportunities."
+                            f"Use review text analysis to identify differentiation opportunities."
                         )
                 else:
-                    st.info("No critic ratings available in the current filter selection to compute a rating gap.")
+                    st.info("No critic/player pairs available in the current filter selection to compute a rating gap.")
     else:
-        st.info("No player review data available for the current filters.")
+        st.info("No review data available for the current filters.")
 
 
 # =========================================================
@@ -445,42 +485,47 @@ with tab1:
 with tab2:
     st.subheader("Competitor Benchmarking — Who Should We Benchmark Against?")
     st.caption(
-        "Select 2–5 specific games to compare player ratings, critic scores, positive rates, "
-        "and gaps relative to their genre average."
+        "Select 2–5 specific games to compare ratings, positive rates, review volumes, "
+        "and performance relative to their genre average."
     )
 
-    if not user_df.empty and "game_title" in filtered.columns:
-        u_game = (
-            user_df.groupby(["game_title", "primary_genre"])
+    if not filtered.empty and "game_title" in filtered.columns:
+        all_game = (
+            filtered.groupby(["game_title", "primary_genre"])
             .agg(
-                player_reviews=("sentiment", "count"),
-                player_rating=("rating_norm_10", "mean"),
+                total_reviews=("sentiment", "count"),
+                avg_rating=("rating_norm_10", "mean"),
                 positive_rate=("sentiment", "mean"),
             )
             .reset_index()
         )
-        u_game["positive_rate"] = u_game["positive_rate"] * 100
+        all_game["positive_rate"] = all_game["positive_rate"] * 100
 
+        u_game = (
+            user_df.groupby(["game_title", "primary_genre"])
+            .agg(player_rating=("rating_norm_10", "mean"))
+            .reset_index()
+        )
         c_game = (
             critic_df.groupby(["game_title", "primary_genre"])
-            .agg(
-                critic_reviews=("rating_norm_10", "count"),
-                critic_rating=("rating_norm_10", "mean"),
-            )
+            .agg(critic_rating=("rating_norm_10", "mean"))
             .reset_index()
         )
 
-        game_stats = u_game.merge(c_game, on=["game_title", "primary_genre"], how="left")
+        game_stats = (
+            all_game.merge(u_game, on=["game_title", "primary_genre"], how="left")
+            .merge(c_game, on=["game_title", "primary_genre"], how="left")
+        )
         game_stats["rating_gap"] = game_stats["critic_rating"] - game_stats["player_rating"]
-        eligible_games = game_stats[game_stats["player_reviews"] >= min_reviews].copy()
+        eligible_games = game_stats[game_stats["total_reviews"] >= min_reviews].copy()
 
         if eligible_games.empty:
             st.warning(
-                f"No games have at least {min_reviews} player reviews in the current filters. "
-                f"Lower 'Min Player Reviews per Game' in the sidebar."
+                f"No games have at least {min_reviews} reviews in the current filters. "
+                f"Lower 'Min Reviews per Game' in the sidebar."
             )
         else:
-            default_picks = eligible_games.sort_values("player_reviews", ascending=False)[
+            default_picks = eligible_games.sort_values("total_reviews", ascending=False)[
                 "game_title"
             ].head(3).tolist()
             comp_games = st.multiselect(
@@ -493,16 +538,17 @@ with tab2:
             if comp_games:
                 comp_df = eligible_games[eligible_games["game_title"].isin(comp_games)].copy()
                 display_comp = comp_df[[
-                    "game_title", "primary_genre", "player_rating", "critic_rating",
-                    "positive_rate", "player_reviews", "rating_gap",
+                    "game_title", "primary_genre", "avg_rating", "player_rating",
+                    "critic_rating", "positive_rate", "total_reviews", "rating_gap",
                 ]].rename(columns={
                     "game_title": "Game",
                     "primary_genre": "Genre",
+                    "avg_rating": "Avg Rating",
                     "player_rating": "Player Rating",
                     "critic_rating": "Critic Rating",
                     "positive_rate": "Positive Rate (%)",
-                    "player_reviews": "Player Reviews",
-                    "rating_gap": "Rating Gap (Critic−Player)",
+                    "total_reviews": "Reviews",
+                    "rating_gap": "Gap (Critic−Player)",
                 })
                 st.dataframe(
                     display_comp.round(2),
@@ -515,16 +561,16 @@ with tab2:
                 focus_game = st.selectbox("Choose a game to benchmark against its genre:", comp_games)
                 f_row = comp_df[comp_df["game_title"] == focus_game].iloc[0]
                 f_genre = f_row["primary_genre"]
-                genre_peers = user_df[user_df["primary_genre"] == f_genre]
+                genre_peers = filtered[filtered["primary_genre"] == f_genre]
                 g_avg_rating = genre_peers["rating_norm_10"].mean()
                 g_avg_pos = genre_peers["sentiment"].mean() * 100
 
                 bench_table = pd.DataFrame([
                     {
-                        "Metric": "Player Rating (0–10)",
-                        "Selected Game": round(float(f_row["player_rating"]), 2),
+                        "Metric": "Average Rating (0–10)",
+                        "Selected Game": round(float(f_row["avg_rating"]), 2),
                         f"{f_genre} Average": round(float(g_avg_rating), 2),
-                        "Difference": f"{f_row['player_rating'] - g_avg_rating:+.2f}",
+                        "Difference": f"{f_row['avg_rating'] - g_avg_rating:+.2f}",
                     },
                     {
                         "Metric": "Positive Review Rate (%)",
@@ -538,54 +584,54 @@ with tab2:
             st.divider()
             col_b1, col_b2 = st.columns(2)
             with col_b1:
-                st.subheader("Top 10 Games by Player Satisfaction")
+                st.subheader("Top 10 Games by Satisfaction")
                 top_sat = (
                     eligible_games.sort_values(
-                        ["positive_rate", "player_rating", "player_reviews"],
+                        ["positive_rate", "avg_rating", "total_reviews"],
                         ascending=[False, False, False],
                     )
-                    .head(10)[["game_title", "primary_genre", "player_rating", "positive_rate", "player_reviews"]]
+                    .head(10)[["game_title", "primary_genre", "avg_rating", "positive_rate", "total_reviews"]]
                     .rename(columns={
                         "game_title": "Game",
                         "primary_genre": "Genre",
-                        "player_rating": "Player Rating",
+                        "avg_rating": "Avg Rating",
                         "positive_rate": "Positive %",
-                        "player_reviews": "Reviews",
+                        "total_reviews": "Reviews",
                     })
                 )
                 st.dataframe(top_sat.round(2), use_container_width=True, hide_index=True)
 
             with col_b2:
-                st.subheader("Top 10 Games by Player Review Volume")
+                st.subheader("Top 10 Games by Review Volume")
                 top_vol = (
-                    eligible_games.sort_values("player_reviews", ascending=False)
-                    .head(10)[["game_title", "primary_genre", "player_rating", "positive_rate", "player_reviews"]]
+                    eligible_games.sort_values("total_reviews", ascending=False)
+                    .head(10)[["game_title", "primary_genre", "avg_rating", "positive_rate", "total_reviews"]]
                     .rename(columns={
                         "game_title": "Game",
                         "primary_genre": "Genre",
-                        "player_rating": "Player Rating",
+                        "avg_rating": "Avg Rating",
                         "positive_rate": "Positive %",
-                        "player_reviews": "Reviews",
+                        "total_reviews": "Reviews",
                     })
                 )
                 st.dataframe(top_vol.round(2), use_container_width=True, hide_index=True)
     else:
-        st.info("No player review data available for competitor benchmarking.")
+        st.info("No review data available for competitor benchmarking.")
 
 
 # =========================================================
 # TAB 3: PLAYER FEEDBACK ANALYSIS (What should we improve?)
 # =========================================================
 with tab3:
-    st.subheader("Player Feedback Analysis — What Should We Improve First?")
+    st.subheader("Feedback Analysis — What Should We Improve First?")
     st.caption(
-        "Keyword-based topic tagging on negative player reviews (`sentiment == 0`). "
+        "Keyword-based topic tagging on negative reviews (`sentiment == 0`) within the selected Reviewer Type filter. "
         "Note: one review can mention multiple topics, and keyword presence indicates topic mention rather than proven causation."
     )
 
-    neg_reviews = user_df[user_df["sentiment"] == 0].copy()
+    neg_reviews = filtered[filtered["sentiment"] == 0].copy()
     if neg_reviews.empty:
-        st.info("No negative player reviews match the current filter selection.")
+        st.info("No negative reviews match the current filter selection.")
     else:
         topic_flags = compute_negative_topic_flags(neg_reviews["review_text_str"])
         total_neg = len(neg_reviews)
@@ -606,7 +652,7 @@ with tab3:
         st.error(
             f"**Top Development Priority — {top_topic['Feedback Topic']}**\n\n"
             f"Mentioned in **{top_topic['Share of Negative Reviews (%)']:.1f}%** "
-            f"({int(top_topic['Negative Mentions']):,} of {total_neg:,}) negative player reviews "
+            f"({int(top_topic['Negative Mentions']):,} of {total_neg:,}) negative reviews "
             f"under the current filters. **Recommended Action:** {top_topic['Suggested Action']}"
         )
 
@@ -621,7 +667,7 @@ with tab3:
             st.dataframe(topic_df, use_container_width=True, hide_index=True)
 
         st.divider()
-        st.markdown("#### Explore Real Negative Player Reviews by Topic")
+        st.markdown("#### Explore Real Negative Reviews by Topic")
         sel_topic = st.selectbox(
             "Select a feedback topic to inspect matching reviews:",
             options=topic_df["Feedback Topic"].tolist(),
@@ -634,7 +680,7 @@ with tab3:
         else:
             st.caption(f"Showing up to 10 of {len(matched_reviews):,} matching negative reviews.")
             show_cols = [
-                c for c in ["game_title", "primary_genre", "rating_norm_10", "review_year", "review_text"]
+                c for c in ["game_title", "primary_genre", "reviewer_type", "rating_norm_10", "review_year", "review_text"]
                 if c in matched_reviews.columns
             ]
             st.dataframe(
@@ -667,7 +713,25 @@ with tab4:
         with m_col2:
             if {"accuracy", "f1"}.issubset(ml_df.columns):
                 st.markdown("#### Model Comparison (Accuracy vs. F1)")
-                st.bar_chart(ml_df.set_index("Model")[["accuracy", "f1"]], stack=False)
+                ml_long = ml_df.melt(
+                    id_vars="Model",
+                    value_vars=["accuracy", "f1"],
+                    var_name="Metric",
+                    value_name="Score",
+                )
+                bar = (
+                    alt.Chart(ml_long)
+                    .mark_bar()
+                    .encode(
+                        x=alt.X("Model:N", title="Model", axis=alt.Axis(labelAngle=0)),
+                        xOffset="Metric:N",
+                        y=alt.Y("Score:Q", title="Score (0–1)", scale=alt.Scale(domain=[0, 1])),
+                        color=alt.Color("Metric:N", title="Metric"),
+                        tooltip=["Model:N", "Metric:N", alt.Tooltip("Score:Q", format=".4f")],
+                    )
+                    .properties(height=280)
+                )
+                st.altair_chart(bar, use_container_width=True)
     else:
         st.warning("stage2_metrics.json not found. Run Stage 2 to populate evaluation metrics.")
 
