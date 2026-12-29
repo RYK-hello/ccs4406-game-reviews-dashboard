@@ -1,0 +1,17 @@
+{
+  "raw_count": 110000,
+  "clean_count": 109918,
+  "avg_user_rating_10": 7.09,
+  "avg_critic_rating_10": 7.46,
+  "positive_ratio": 0.7454,
+  "models": {
+    "LogisticRegression": {
+      "accuracy": 0.7838,
+      "f1": 0.7654
+    },
+    "RandomForest": {
+      "accuracy": 0.7418,
+      "f1": 0.6319
+    }
+  }
+}
