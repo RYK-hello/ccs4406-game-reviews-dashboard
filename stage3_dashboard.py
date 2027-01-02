@@ -84,7 +84,7 @@ def load_data():
     return df
 
 
-@st.cache_data
+
 def load_metrics():
     if os.path.exists(METRICS_JSON):
         with open(METRICS_JSON, "r", encoding="utf-8") as f:
