@@ -785,6 +785,34 @@ with tab4:
     models_info = metrics.get("models", {})
     if models_info:
         ml_df = pd.DataFrame(models_info).T.reset_index().rename(columns={"index": "Model"})
+        best_model_name = max(models_info.keys(), key=lambda k: models_info[k].get("accuracy", 0))
+        best_model = models_info[best_model_name]
+        majority_base = metrics.get("majority_baseline", metrics.get("positive_ratio"))
+
+        # Top KPI summary for Model Evaluation
+        mk1, mk2, mk3, mk4 = st.columns(4)
+        mk1.metric(
+            f"Best Model ({best_model_name})",
+            f"{best_model.get('accuracy', 0) * 100:.2f}%",
+            f"{(best_model.get('accuracy', 0) - majority_base) * 100:+.2f} pp vs. Baseline"
+            if majority_base is not None else None,
+        )
+        mk2.metric(
+            "Majority-Class Baseline",
+            f"{majority_base * 100:.2f}%" if majority_base is not None else "N/A",
+            help="Accuracy achieved by always predicting the majority class (Positive).",
+        )
+        mk3.metric(
+            "Weighted F1 Score",
+            f"{best_model.get('f1', 0):.4f}",
+        )
+        neg_rec = best_model.get("negative_recall")
+        mk4.metric(
+            "Negative Class Recall",
+            f"{neg_rec * 100:.2f}%" if neg_rec is not None else "Run Cell 5 in Stage 2",
+            help="Share of actual negative reviews correctly identified by the best model.",
+        )
+
         m_col1, m_col2 = st.columns([1.2, 1.8])
         with m_col1:
             st.markdown("#### PySpark MLlib Evaluation")
@@ -792,15 +820,13 @@ with tab4:
             raw_cnt = metrics.get("raw_count", 0)
             clean_cnt = metrics.get("clean_count", 0)
             st.caption(f"Dataset Size: {raw_cnt:,} raw records → {clean_cnt:,} cleaned records")
-
-            if "majority_baseline" in metrics:
-                st.caption(f"Majority-Class Baseline Accuracy: {metrics['majority_baseline']:.4f}")
         with m_col2:
-            if {"accuracy", "f1"}.issubset(ml_df.columns):
-                st.markdown("#### Model Comparison (Accuracy vs. F1)")
+            plot_metrics = [c for c in ["accuracy", "f1", "negative_recall"] if c in ml_df.columns]
+            if plot_metrics:
+                st.markdown("#### Model Comparison")
                 ml_long = ml_df.melt(
                     id_vars="Model",
-                    value_vars=["accuracy", "f1"],
+                    value_vars=plot_metrics,
                     var_name="Metric",
                     value_name="Score",
                 )
@@ -818,11 +844,16 @@ with tab4:
                 )
                 st.altair_chart(bar, use_container_width=True)
 
-        # Optional confusion matrix display if exported into stage2_metrics.json
+        # Confusion Matrix display (exported by Stage 2 Cell 5 into stage2_metrics.json)
         if "confusion_matrix" in metrics:
-            st.markdown("#### Confusion Matrix (Best Model)")
-            cm_df = pd.DataFrame(metrics["confusion_matrix"])
+            st.markdown(f"#### Confusion Matrix ({best_model_name})")
+            cm_df = pd.DataFrame(metrics["confusion_matrix"]).T
             st.dataframe(cm_df, use_container_width=True)
+        else:
+            st.caption(
+                "Tip: Run Cell 5 in the Stage 2 Colab notebook to export the Confusion Matrix and "
+                "Negative Class Recall into `stage2_metrics.json`."
+            )
     else:
         st.warning("stage2_metrics.json not found. Run Stage 2 to populate evaluation metrics.")
 
