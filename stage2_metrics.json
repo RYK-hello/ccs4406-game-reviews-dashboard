@@ -6,12 +6,29 @@
   "positive_ratio": 0.7454,
   "models": {
     "LogisticRegression": {
-      "accuracy": 0.7838,
-      "f1": 0.7654
+      "accuracy": 0.7916,
+      "f1": 0.7613,
+      "negative_recall": 0.3222,
+      "negative_precision": 0.713,
+      "positive_recall": 0.9549
     },
     "RandomForest": {
-      "accuracy": 0.7418,
-      "f1": 0.6319
+      "accuracy": 0.7419,
+      "f1": 0.632,
+      "negative_recall": 0.0,
+      "negative_precision": 0.0,
+      "positive_recall": 1.0
+    }
+  },
+  "majority_baseline": 0.7454,
+  "confusion_matrix": {
+    "Actual Negative (0)": {
+      "Predicted Negative (0)": 1841,
+      "Predicted Positive (1)": 3873
+    },
+    "Actual Positive (1)": {
+      "Predicted Negative (0)": 741,
+      "Predicted Positive (1)": 15684
     }
   }
 }
