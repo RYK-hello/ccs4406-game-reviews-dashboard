@@ -75,14 +75,22 @@ LOW_PLAYER_SAMPLE_THRESHOLD = 50
 # ============ Data Loading ============
 @st.cache_data
 def load_data():
-    df = pd.read_parquet(CLEAN_PARQUET)
-    df["review_year_num"] = pd.to_numeric(df["review_year"], errors="coerce")
-    df["release_year_num"] = pd.to_numeric(df["release_year"], errors="coerce")
-    df["rating_norm_10"] = pd.to_numeric(df["rating_norm_10"], errors="coerce")
-    df["sentiment"] = pd.to_numeric(df["sentiment"], errors="coerce")
-    df["review_text_str"] = df["review_text"].fillna("").astype(str)
+    use_cols = [
+        "game_title",
+        "primary_genre",
+        "reviewer_type",
+        "rating_norm_10",
+        "sentiment",
+        "review_year",
+        "review_len",
+        "review_text",
+    ]
+    df = pd.read_parquet(CLEAN_PARQUET, columns=use_cols)
+    df["review_year_num"] = pd.to_numeric(df["review_year"], errors="coerce").astype("float32")
+    df["rating_norm_10"] = pd.to_numeric(df["rating_norm_10"], errors="coerce").astype("float32")
+    df["sentiment"] = pd.to_numeric(df["sentiment"], errors="coerce").astype("float32")
+    df["review_text"] = df["review_text"].fillna("").astype(str)
     return df
-
 
 
 def load_metrics():
@@ -92,7 +100,7 @@ def load_metrics():
     return {}
 
 
-@st.cache_data
+@st.cache_data(max_entries=3)
 def compute_negative_topic_flags(texts: pd.Series) -> pd.DataFrame:
     """Match predefined feedback topic keywords on negative review texts."""
     flags = {}
@@ -185,44 +193,26 @@ st.sidebar.markdown(
     "3. What should we improve first?"
 )
 
-# ============ Apply Global Filters ============
+# ============ Apply Global Filters (Memory-Efficient Boolean Masks) ============
+mask_year = (
+    df["review_year_num"].between(sel_years[0], sel_years[1])
+    | df["review_year_num"].isna()
+)
+mask_genre = df["primary_genre"].isin(sel_genres) if sel_genres else pd.Series(True, index=df.index)
+mask_type = df["reviewer_type"].isin(sel_types) if sel_types else pd.Series(True, index=df.index)
+mask_game = df["game_title"].isin(sel_games) if sel_games else pd.Series(True, index=df.index)
+
 # 1) Full global filter (Genre + Game Title + Year + Reviewer Type)
-filtered = df.copy()
-if sel_types:
-    filtered = filtered[filtered["reviewer_type"].isin(sel_types)]
-if sel_genres:
-    filtered = filtered[filtered["primary_genre"].isin(sel_genres)]
-if sel_games:
-    filtered = filtered[filtered["game_title"].isin(sel_games)]
-filtered = filtered[
-    filtered["review_year_num"].between(sel_years[0], sel_years[1])
-    | filtered["review_year_num"].isna()
-]
+filtered = df.loc[mask_year & mask_genre & mask_type & mask_game]
 
 # 2) Scope ignoring Game Title filter (for accurate Genre Average benchmarking)
-scope_no_game = df.copy()
-if sel_types:
-    scope_no_game = scope_no_game[scope_no_game["reviewer_type"].isin(sel_types)]
-if sel_genres:
-    scope_no_game = scope_no_game[scope_no_game["primary_genre"].isin(sel_genres)]
-scope_no_game = scope_no_game[
-    scope_no_game["review_year_num"].between(sel_years[0], sel_years[1])
-    | scope_no_game["review_year_num"].isna()
-]
+scope_no_game = df.loc[mask_year & mask_genre & mask_type]
 
 # 3) Scope keeping Genre + Game Title + Year, ignoring Reviewer Type (for separate Player vs Critic views)
-scope_all_types = df.copy()
-if sel_genres:
-    scope_all_types = scope_all_types[scope_all_types["primary_genre"].isin(sel_genres)]
-if sel_games:
-    scope_all_types = scope_all_types[scope_all_types["game_title"].isin(sel_games)]
-scope_all_types = scope_all_types[
-    scope_all_types["review_year_num"].between(sel_years[0], sel_years[1])
-    | scope_all_types["review_year_num"].isna()
-]
+scope_all_types = df.loc[mask_year & mask_genre & mask_game]
 
-user_df = scope_all_types[scope_all_types["reviewer_type"] == "User"].copy()
-critic_df = scope_all_types[scope_all_types["reviewer_type"] == "Critic"].copy()
+user_df = scope_all_types.loc[scope_all_types["reviewer_type"] == "User"]
+critic_df = scope_all_types.loc[scope_all_types["reviewer_type"] == "Critic"]
 
 # ============ Navigation Tabs ============
 tab1, tab2, tab3, tab4 = st.tabs([
@@ -701,22 +691,22 @@ with tab3:
     )
 
     if feedback_source == "Players":
-        fb_base = scope_all_types[scope_all_types["reviewer_type"] == "User"].copy()
+        fb_base = scope_all_types.loc[scope_all_types["reviewer_type"] == "User"]
     elif feedback_source == "Critics":
-        fb_base = scope_all_types[scope_all_types["reviewer_type"] == "Critic"].copy()
+        fb_base = scope_all_types.loc[scope_all_types["reviewer_type"] == "Critic"]
     else:
-        fb_base = scope_all_types.copy()
+        fb_base = scope_all_types
 
     st.caption(
         f"Showing keyword-based topic tagging on negative reviews (`sentiment == 0`) from **{feedback_source}**. "
         "One review can mention multiple topics; keyword presence indicates topic mention rather than proven causation."
     )
 
-    neg_reviews = fb_base[fb_base["sentiment"] == 0].copy()
+    neg_reviews = fb_base.loc[fb_base["sentiment"] == 0]
     if neg_reviews.empty:
         st.info(f"No negative reviews from **{feedback_source}** match the current filter selection.")
     else:
-        topic_flags = compute_negative_topic_flags(neg_reviews["review_text_str"])
+        topic_flags = compute_negative_topic_flags(neg_reviews["review_text"])
         total_neg = len(neg_reviews)
 
         topic_summary = []
